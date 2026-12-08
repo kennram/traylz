@@ -206,10 +206,10 @@ export default function ActiveTrailScreen() {
   }
 
   const sentences = useMemo<string[]>(() => {
-  const raw = String(storyContent.narrationScript || '');
-  const parts = raw.match(/[^.!?]+[.!?]+/g) || [raw];
-  return parts.map((s: string) => s.trim()).filter(Boolean);
-}, [storyContent.narrationScript]);
+    const raw = String(storyContent.narrationScript || '');
+    const parts = raw.match(/[^.!?]+[.!?]+/g) || [raw];
+    return parts.map((s: string) => s.trim()).filter(Boolean);
+  }, [storyContent.narrationScript]);
 
   const activeSentenceIndex = useMemo(() => {
     if (sentences.length <= 1) return 0;
@@ -431,6 +431,7 @@ export default function ActiveTrailScreen() {
 
       {viewMode === 'map' ? (
         <TrailRouteMap
+          trailId={activeTrail?.id}
           stops={stops}
           currentStopIndex={currentStopIndex}
           userLocation={userLocation}
@@ -623,7 +624,7 @@ export default function ActiveTrailScreen() {
                     <Text key={idx} style={styles.storyParagraph}>
                       {paragraph.trim()}
                     </Text>
-                ))}
+                  ))}
 
                 {storyContent.pullQuote && (
                   <View style={styles.quoteBlock}>

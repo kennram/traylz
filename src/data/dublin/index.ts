@@ -32,6 +32,14 @@ import {
   HISTORY_TRAILS,
   HISTORY_WORKS,
 } from './history';
+import {
+  TEMPLE_BAR_EDGES,
+  TEMPLE_BAR_EVENTS,
+  TEMPLE_BAR_PEOPLE,
+  TEMPLE_BAR_PLACES,
+  TEMPLE_BAR_TRAILS,
+  TEMPLE_BAR_WORKS,
+} from './templeBar';
 import { DUBLIN_CROSSROADS_EDGES } from './crossroads';
 
 export { CATEGORIES, CATEGORY_BANNER_CONFIG };
@@ -41,36 +49,42 @@ export const PLACES = [
   ...MUSIC_PLACES,
   ...FILM_PLACES,
   ...HISTORY_PLACES,
+  ...TEMPLE_BAR_PLACES,
 ];
 export const PEOPLE = [
   ...LITERATURE_PEOPLE,
   ...MUSIC_PEOPLE,
   ...FILM_PEOPLE,
   ...HISTORY_PEOPLE,
+  ...TEMPLE_BAR_PEOPLE,
 ];
 export const WORKS = [
   ...LITERATURE_WORKS,
   ...MUSIC_WORKS,
   ...FILM_WORKS,
   ...HISTORY_WORKS,
+  ...TEMPLE_BAR_WORKS,
 ];
 export const EVENTS = [
   ...LITERATURE_EVENTS,
   ...MUSIC_EVENTS,
   ...FILM_EVENTS,
   ...HISTORY_EVENTS,
+  ...TEMPLE_BAR_EVENTS,
 ];
 export const TRAILS = [
   ...LITERATURE_TRAILS,
   ...MUSIC_TRAILS,
   ...FILM_TRAILS,
   ...HISTORY_TRAILS,
+  ...TEMPLE_BAR_TRAILS,
 ];
 export const EDGES = [
   ...LITERATURE_EDGES,
   ...MUSIC_EDGES,
   ...FILM_EDGES,
   ...HISTORY_EDGES,
+  ...TEMPLE_BAR_EDGES,
   ...DUBLIN_CROSSROADS_EDGES,
 ];
 

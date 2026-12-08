@@ -14,6 +14,7 @@ import {
   HISTORY_CURIOSITIES,
   TrailCuriosity,
 } from '../data/dublin/history';
+import { TEMPLE_BAR_CURIOSITIES } from '../data/dublin/templeBar';
 
 export interface TrailMapStop {
   event: any;
@@ -22,6 +23,7 @@ export interface TrailMapStop {
 }
 
 interface TrailRouteMapProps {
+  trailId?: string;
   stops: TrailMapStop[];
   currentStopIndex: number;
   userLocation?: { lat: number; lng: number } | null;
@@ -207,6 +209,7 @@ async function fetchWalkingLeg(
 }
 
 export default function TrailRouteMap({
+  trailId,
   stops,
   currentStopIndex,
   userLocation,
@@ -234,6 +237,14 @@ export default function TrailRouteMap({
 
   const isArrived = proximity === 'arrived';
   const isApproaching = proximity === 'approaching';
+
+  const trailCuriosities = useMemo(
+    () =>
+      [...HISTORY_CURIOSITIES, ...TEMPLE_BAR_CURIOSITIES].filter(
+        (c) => !trailId || c.trail_id === trailId
+      ),
+    [trailId]
+  );
 
   const pulseAnim = useRef(new Animated.Value(0)).current;
 
@@ -273,14 +284,14 @@ export default function TrailRouteMap({
     }
   }, [isArrived]);
 
-  // Ambient proximity check for passing monuments & curiosities
+  // Ambient proximity check for passing monuments & curiosities on this trail
   useEffect(() => {
     if (!userLocation) {
       setNearbyCuriosity(null);
       return;
     }
     let activeNearby: TrailCuriosity | null = null;
-    for (const curiosity of HISTORY_CURIOSITIES) {
+    for (const curiosity of trailCuriosities) {
       const dist = haversineMeters(
         { latitude: userLocation.lat, longitude: userLocation.lng },
         { latitude: curiosity.lat, longitude: curiosity.lng }
@@ -295,7 +306,7 @@ export default function TrailRouteMap({
       }
     }
     setNearbyCuriosity(activeNearby);
-  }, [userLocation, discoveredCuriosityIds]);
+  }, [userLocation, discoveredCuriosityIds, trailCuriosities]);
 
   const validStops = useMemo(
     () =>
@@ -521,7 +532,7 @@ export default function TrailRouteMap({
       headline:
         focusedStop?.event?.walking_hook ||
         focusedStop?.event?.hook_line ||
-        'Follow the parkland avenues of St. Anne’s.',
+        'Follow the trail route ahead.',
       subline:
         currentLeg && currentLeg.distanceMeters > 0
           ? `${currentLeg.nextInstruction} • ~${etaMinutes} min stroll`
@@ -636,8 +647,8 @@ export default function TrailRouteMap({
           </Marker>
         )}
 
-        {/* Passing Monuments & Curiosities (Ambient ✦ Pins) */}
-        {HISTORY_CURIOSITIES.map((curiosity) => {
+        {/* Passing Monuments & Curiosities (Ambient ✦ Pins for this trail) */}
+        {trailCuriosities.map((curiosity) => {
           const isSelected = selectedCuriosity?.id === curiosity.id;
           const isDiscovered = discoveredCuriosityIds.includes(curiosity.id);
           return (
@@ -682,7 +693,7 @@ export default function TrailRouteMap({
           );
         })}
 
-        {/* Main Chapter Waypoint Pins (1–6) */}
+        {/* Main Chapter Waypoint Pins */}
         {validStops.map((stop) => {
           const idx = stop.originalIndex;
           const isCurrent = idx === currentStopIndex;
@@ -922,9 +933,11 @@ export default function TrailRouteMap({
                       focusedStop.event?.is_hidden_gem ? '  •  ★ HIDDEN GEM' : ''
                     }`}
               </Text>
-              <Text style={styles.curiosityHint}>
-                {HISTORY_CURIOSITIES.length} ✦ ALONG PATH
-              </Text>
+              {trailCuriosities.length > 0 && (
+                <Text style={styles.curiosityHint}>
+                  {trailCuriosities.length} ✦ ALONG PATH
+                </Text>
+              )}
             </View>
 
             <Text style={styles.placeTitle} numberOfLines={1}>

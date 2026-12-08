@@ -12,6 +12,7 @@ import {
   HISTORY_CURIOSITIES,
   TrailCuriosity,
 } from '../data/dublin/history';
+import { TEMPLE_BAR_CURIOSITIES } from '../data/dublin/templeBar';
 
 const ARRIVAL_CHIME_URI =
   'https://assets.mixkit.co/active_storage/sfx/2869/2869-preview.mp3';
@@ -23,6 +24,7 @@ export interface TrailMapStop {
 }
 
 interface TrailRouteMapProps {
+  trailId?: string;
   stops: TrailMapStop[];
   currentStopIndex: number;
   userLocation?: { lat: number; lng: number } | null;
@@ -233,6 +235,7 @@ function ensureLeafletLoaded(): Promise<any> {
 }
 
 export default function TrailRouteMap({
+  trailId,
   stops,
   currentStopIndex,
   userLocation,
@@ -266,6 +269,14 @@ export default function TrailRouteMap({
   const isArrived = proximity === 'arrived';
   const isApproaching = proximity === 'approaching';
 
+  const trailCuriosities = useMemo(
+    () =>
+      [...HISTORY_CURIOSITIES, ...TEMPLE_BAR_CURIOSITIES].filter(
+        (c) => !trailId || c.trail_id === trailId
+      ),
+    [trailId]
+  );
+
   // Arrival chime
   const arrivalPlayer = useAudioPlayer({ uri: ARRIVAL_CHIME_URI });
   const prevProximityRef = useRef(proximity);
@@ -297,14 +308,14 @@ export default function TrailRouteMap({
     }
   }, [isArrived]);
 
-  // Ambient proximity check for passing monuments & curiosities
+  // Ambient proximity check for passing monuments & curiosities on this trail
   useEffect(() => {
     if (!userLocation) {
       setNearbyCuriosity(null);
       return;
     }
     let activeNearby: TrailCuriosity | null = null;
-    for (const curiosity of HISTORY_CURIOSITIES) {
+    for (const curiosity of trailCuriosities) {
       const dist = haversineMeters(
         { latitude: userLocation.lat, longitude: userLocation.lng },
         { latitude: curiosity.lat, longitude: curiosity.lng }
@@ -319,7 +330,7 @@ export default function TrailRouteMap({
       }
     }
     setNearbyCuriosity(activeNearby);
-  }, [userLocation, discoveredCuriosityIds]);
+  }, [userLocation, discoveredCuriosityIds, trailCuriosities]);
 
   const validStops = useMemo(
     () =>
@@ -557,8 +568,8 @@ export default function TrailRouteMap({
       }).addTo(layerGroup);
     }
 
-    // Passing Monuments & Curiosities (Ambient ✦ Diamond Pins)
-    HISTORY_CURIOSITIES.forEach((curiosity) => {
+    // Passing Monuments & Curiosities (Ambient ✦ Diamond Pins for this trail)
+    trailCuriosities.forEach((curiosity) => {
       const isSelected = selectedCuriosity?.id === curiosity.id;
       const isDiscovered = discoveredCuriosityIds.includes(curiosity.id);
       const size = isSelected ? 30 : 24;
@@ -665,6 +676,7 @@ export default function TrailRouteMap({
     userToStopLeg,
     followUser,
     userLocation,
+    trailCuriosities,
     selectedCuriosity,
     discoveredCuriosityIds,
     validStops,
@@ -792,7 +804,7 @@ export default function TrailRouteMap({
       headline:
         focusedStop?.event?.walking_hook ||
         focusedStop?.event?.hook_line ||
-        'Follow the parkland avenues of St. Anne’s.',
+        'Follow the trail route ahead.',
       subline:
         currentLeg && currentLeg.distanceMeters > 0
           ? `${currentLeg.nextInstruction} • ~${etaMinutes} min stroll`
@@ -1008,9 +1020,11 @@ export default function TrailRouteMap({
                       focusedStop.event?.is_hidden_gem ? '  •  ★ HIDDEN GEM' : ''
                     }`}
               </Text>
-              <Text style={styles.curiosityHint}>
-                {HISTORY_CURIOSITIES.length} ✦ ALONG PATH
-              </Text>
+              {trailCuriosities.length > 0 && (
+                <Text style={styles.curiosityHint}>
+                  {trailCuriosities.length} ✦ ALONG PATH
+                </Text>
+              )}
             </View>
 
             <Text style={styles.placeTitle} numberOfLines={1}>

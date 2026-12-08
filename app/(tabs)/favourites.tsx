@@ -13,6 +13,7 @@ import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { TRAILS, PEOPLE, CATEGORIES } from '@/src/core/graph/cities/dublinSeedGraph';
 import { useFavoritesStore } from '@/src/core/store/favoritesStore';
+import { resolveImageSource } from '@/src/core/graph/types';
 
 export default function FavouritesScreen() {
   const router = useRouter();
@@ -96,7 +97,7 @@ export default function FavouritesScreen() {
               {/* Full Width Image Banner */}
               <View style={styles.cardImageContainer}>
                 <Image
-                  source={{ uri: person.portrait_image_url }}
+                  source={resolveImageSource(person.portrait_image_url)}
                   style={styles.cardImage}
                   resizeMode="cover"
                 />
