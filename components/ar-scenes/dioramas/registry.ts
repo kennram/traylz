@@ -1,6 +1,7 @@
 import { DioramaSpec } from './types';
 
 const GOLDEN_POT_MODEL = require('@/assets/models/golden_pot.glb');
+const HAPENNY_BRIDGE_MODEL = require('@/assets/models/golden_pot.glb');
 
 export const HOFFMANN_BLACK_GATE_DIORAMA: DioramaSpec = {
   id: 'hoffmann_black_gate_pot',
@@ -12,6 +13,26 @@ export const HOFFMANN_BLACK_GATE_DIORAMA: DioramaSpec = {
       startPos: [0, -0.22, 0],
       startRot: [0, 0, 0],
       scale: 0.92,
+      orbitWisps: true,
+    },
+  ],
+};
+
+export const HAPENNY_BRIDGE_DIORAMA: DioramaSpec = {
+  id: 'tb_hapenny_bridge_diorama',
+  showStageBase: true,
+  triggerDelayMs: 250,
+  props: [
+    {
+      id: 'hapenny_bridge_arch',
+      model: HAPENNY_BRIDGE_MODEL,
+      startPos: [0, -0.45, 0],
+      endPos: [0, -0.18, 0],
+      startRot: [0, -25, 0],
+      endRot: [0, 0, 0],
+      scale: 0.85,
+      durationMs: 1100,
+      easing: 'EaseOut',
       orbitWisps: true,
     },
   ],
@@ -31,6 +52,13 @@ export function resolveEventDiorama(event?: any): DioramaSpec | null {
     event.title?.toLowerCase().includes('black gate')
   ) {
     return HOFFMANN_BLACK_GATE_DIORAMA;
+  }
+
+  if (
+    event.id === 'event_tb_hapenny_bridge' ||
+    event.title?.toLowerCase().includes('half a penny')
+  ) {
+    return HAPENNY_BRIDGE_DIORAMA;
   }
 
   return null;
