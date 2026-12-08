@@ -206,6 +206,9 @@ function ensureLeafletLoaded(): Promise<any> {
           70% { transform: scale(1.75); opacity: 0.25; }
           100% { transform: scale(1.75); opacity: 0; }
         }
+        .traylz-leaflet-map.traylz-dark-tiles .leaflet-tile-pane {
+          filter: invert(100%) hue-rotate(180deg) brightness(88%) contrast(92%) saturate(75%);
+        }
         .traylz-leaflet-map .leaflet-control-attribution {
           background: rgba(7, 9, 14, 0.72) !important;
           color: #6b768c !important;
@@ -394,7 +397,7 @@ export default function TrailRouteMap({
     };
   }, [userLocation, activeStop, isArrived]);
 
-  // Initialize Leaflet Map instance
+  // Initialize Leaflet Map instance with keyless OpenStreetMap tiles
   useEffect(() => {
     let cancelled = false;
 
@@ -413,11 +416,10 @@ export default function TrailRouteMap({
       });
 
       const tileLayer = L.tileLayer(
-        'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
+        'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
         {
-          attribution: '&copy; OpenStreetMap &copy; CARTO',
-          subdomains: 'abcd',
-          maxZoom: 20,
+          attribution: '&copy; OpenStreetMap contributors',
+          maxZoom: 19,
         }
       ).addTo(map);
 
@@ -442,13 +444,14 @@ export default function TrailRouteMap({
     };
   }, []);
 
-  // Swap Day/Night Carto tiles cleanly without API key watermarks
+  // Toggle obsidian Night filter vs natural Day tiles cleanly
   useEffect(() => {
-    if (!leafletReady || !tileLayerRef.current) return;
-    const styleVariant = isHighContrastDay ? 'light_all' : 'dark_all';
-    tileLayerRef.current.setUrl(
-      `https://{s}.basemaps.cartocdn.com/${styleVariant}/{z}/{x}/{y}{r}.png`
-    );
+    if (!leafletReady || !mapContainerRef.current) return;
+    if (isHighContrastDay) {
+      mapContainerRef.current.classList.remove('traylz-dark-tiles');
+    } else {
+      mapContainerRef.current.classList.add('traylz-dark-tiles');
+    }
   }, [leafletReady, isHighContrastDay]);
 
   const completedStreetCoords = useMemo(() => {
@@ -813,7 +816,7 @@ export default function TrailRouteMap({
       {/* Interactive Leaflet Map Container */}
       <div
         ref={mapContainerRef}
-        className="traylz-leaflet-map"
+        className="traylz-leaflet-map traylz-dark-tiles"
         style={{
           position: 'absolute',
           inset: 0,
