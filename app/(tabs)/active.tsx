@@ -40,6 +40,7 @@ export default function ActiveTrailScreen() {
   const insets = useSafeAreaInsets();
   const { width: screenWidth, height: screenHeight } = useWindowDimensions();
 
+  const simulator = useLocationSimulator() as any;
   const {
     activeTrail,
     activePerson,
@@ -60,7 +61,7 @@ export default function ActiveTrailScreen() {
     isLiveGpsActive,
     gpsError,
     refreshLiveGps,
-  } = useLocationSimulator();
+  } = simulator;
 
   // Simulator Drawer, Crossroads Modal & Story/Map View Mode
   const [isDrawerOpen, setIsDrawerOpen] = useState(true);
@@ -97,11 +98,32 @@ export default function ActiveTrailScreen() {
     } catch {}
   }, [isPlaying, player]);
 
+  const arrivalChime = useAudioPlayer({
+    uri: 'https://assets.mixkit.co/active_storage/sfx/2869/2869-preview.mp3',
+  });
+  const [arrivalToast, setArrivalToast] = useState<string | null>(null);
+  const prevProximityRef = React.useRef(proximity);
+
+  useEffect(() => {
+    if (prevProximityRef.current !== 'arrived' && proximity === 'arrived') {
+      try {
+        arrivalChime.seekTo(0);
+        arrivalChime.play();
+      } catch {}
+      setArrivalToast(
+        `✦ YOU’VE ARRIVED AT ${currentStop?.place?.name?.toUpperCase() || 'LANDMARK'}`
+      );
+      const timer = setTimeout(() => setArrivalToast(null), 5000);
+      return () => clearTimeout(timer);
+    }
+    prevProximityRef.current = proximity;
+  }, [proximity, currentStop, arrivalChime]);
+
   const storyContent = useMemo(() => {
     const event = currentStop?.event;
     const place = currentStop?.place;
     const storyCardBlock = event?.content_blocks?.find(
-      (b) => b.type === 'story_card'
+      (b: any) => b.type === 'story_card'
     ) as any;
 
     const heroImage: MediaSource =
@@ -183,11 +205,11 @@ export default function ActiveTrailScreen() {
     setPlaybackSeconds(0);
   }
 
-  const sentences = useMemo(() => {
-    const raw = storyContent.narrationScript || '';
-    const parts = raw.match(/[^.!?]+[.!?]+/g) || [raw];
-    return parts.map((s) => s.trim()).filter(Boolean);
-  }, [storyContent.narrationScript]);
+  const sentences = useMemo<string[]>(() => {
+  const raw = String(storyContent.narrationScript || '');
+  const parts = raw.match(/[^.!?]+[.!?]+/g) || [raw];
+  return parts.map((s: string) => s.trim()).filter(Boolean);
+}, [storyContent.narrationScript]);
 
   const activeSentenceIndex = useMemo(() => {
     if (sentences.length <= 1) return 0;
@@ -226,6 +248,26 @@ export default function ActiveTrailScreen() {
   const handleOpenInAppMap = () => {
     setIsPlaying(false);
     setViewMode('map');
+  };
+
+  const handleSelectStopAndOpenStory = (targetIndex?: number) => {
+    if (
+      typeof targetIndex === 'number' &&
+      targetIndex >= 0 &&
+      targetIndex < stops.length &&
+      targetIndex !== currentStopIndex
+    ) {
+      if (typeof simulator.setCurrentStopIndex === 'function') {
+        simulator.setCurrentStopIndex(targetIndex);
+      } else if (typeof simulator.goToStop === 'function') {
+        simulator.goToStop(targetIndex);
+      } else if (targetIndex > currentStopIndex) {
+        for (let i = currentStopIndex; i < targetIndex; i++) {
+          nextStop();
+        }
+      }
+    }
+    setViewMode('story');
   };
 
   const handleTogglePlay = () => {
@@ -301,7 +343,7 @@ export default function ActiveTrailScreen() {
             pressed && styles.backButtonPressed,
           ]}
           accessibilityRole="button"
-          accessibilityLabel="Back"
+          accessibilityLabel={viewMode === 'map' ? 'Return to Story' : 'Back'}
         >
           <Text style={styles.backChevron}>‹</Text>
         </Pressable>
@@ -311,49 +353,81 @@ export default function ActiveTrailScreen() {
         </Text>
 
         <View style={styles.topRightCluster}>
-          {(viewMode === 'map' || proximity === 'arrived') && (
+          {/* Always-Accessible Segmented Story / Map Switcher */}
+          <View style={styles.segmentedSwitcher}>
             <Pressable
-              onPress={() => setViewMode((m) => (m === 'story' ? 'map' : 'story'))}
+              onPress={() => setViewMode('story')}
               style={[
-                styles.mapTogglePill,
-                viewMode === 'map' && styles.mapTogglePillActive,
+                styles.segmentButton,
+                viewMode === 'story' && styles.segmentButtonActive,
               ]}
               accessibilityRole="button"
-              accessibilityLabel={
-                viewMode === 'story' ? 'Switch to Route Map' : 'Switch to Story View'
-              }
+              accessibilityLabel="Switch to Story View"
             >
               <Text
                 style={[
-                  styles.mapToggleText,
-                  viewMode === 'map' && styles.mapToggleTextActive,
+                  styles.segmentText,
+                  viewMode === 'story' && styles.segmentTextActive,
                 ]}
               >
-                {viewMode === 'story' ? 'MAP' : 'STORY'}
+                📖 STORY
               </Text>
             </Pressable>
-          )}
 
-          <View
-            style={[
-              styles.statusPill,
-              proximity === 'approaching' && styles.statusPillApproaching,
-              proximity === 'arrived' && styles.statusPillArrived,
-            ]}
-          >
-            <Text
+            <Pressable
+              onPress={() => setViewMode('map')}
               style={[
-                styles.statusPillText,
-                proximity === 'arrived' && styles.statusPillTextArrived,
+                styles.segmentButton,
+                viewMode === 'map' && styles.segmentButtonActive,
+              ]}
+              accessibilityRole="button"
+              accessibilityLabel="Switch to Discovery Map"
+            >
+              <Text
+                style={[
+                  styles.segmentText,
+                  viewMode === 'map' && styles.segmentTextActive,
+                ]}
+              >
+                🗺 MAP
+              </Text>
+            </Pressable>
+          </View>
+
+          {viewMode === 'story' && (
+            <View
+              style={[
+                styles.statusPill,
+                proximity === 'approaching' && styles.statusPillApproaching,
+                proximity === 'arrived' && styles.statusPillArrived,
               ]}
             >
-              {proximity === 'far' && 'EN ROUTE'}
-              {proximity === 'approaching' && 'JUST AHEAD'}
-              {proximity === 'arrived' && "YOU'RE HERE"}
-            </Text>
-          </View>
+              <Text
+                style={[
+                  styles.statusPillText,
+                  proximity === 'arrived' && styles.statusPillTextArrived,
+                ]}
+              >
+                {proximity === 'far' && 'EN ROUTE'}
+                {proximity === 'approaching' && 'JUST AHEAD'}
+                {proximity === 'arrived' && 'ON SITE'}
+              </Text>
+            </View>
+          )}
         </View>
       </View>
+
+      {/* Arrival Notification Toast */}
+      {arrivalToast && (
+        <View
+          style={[
+            styles.arrivalToastBanner,
+            { top: insets.top + 54 },
+          ]}
+        >
+          <Text style={styles.arrivalToastText}>{arrivalToast}</Text>
+        </View>
+      )}
 
       {viewMode === 'map' ? (
         <TrailRouteMap
@@ -364,7 +438,7 @@ export default function ActiveTrailScreen() {
           isLiveGpsActive={mode === 'live' && isLiveGpsActive}
           onEnableLiveGps={() => setMode('live')}
           onEnterAR={() => router.push('/ar')}
-          onSwitchToStory={() => setViewMode('story')}
+          onSwitchToStory={handleSelectStopAndOpenStory}
         />
       ) : (
         <ScrollView
@@ -396,11 +470,13 @@ export default function ActiveTrailScreen() {
 
             {/* Floating Glassmorphic HUD Panel Over Lower Photograph */}
             <View style={styles.glassHudPanel}>
-              {/* Compact Distance & Bearing Telemetry Pill (While En Route) */}
+              {/* Compact Chapter & Compass Pill (While En Route) */}
               {proximity !== 'arrived' && (
                 <View style={styles.telemetryPill}>
                   <View style={styles.telemetryDot} />
-                  <Text style={styles.telemetryDistance}>{distanceMeters}M</Text>
+                  <Text style={styles.telemetryDistance}>
+                    CH. {currentStopIndex + 1}/{stops.length} • {distanceMeters}M
+                  </Text>
                   <Text style={styles.telemetrySeparator}>•</Text>
                   <Text style={styles.telemetryBearing}>
                     {String(bearingDegrees).padStart(3, '0')}° {cardinal}
@@ -420,8 +496,8 @@ export default function ActiveTrailScreen() {
               )}
 
               {/* STATE-AWARE HERO CTA:
-                  - Walking (en route / just ahead): Open in-app walking route map
-                  - Arrived (< 25m): Enter AR Mode on site */}
+                  - Walking (en route / just ahead): Explore trail map & curiosities
+                  - Arrived (< 30m): Enter AR Mode on site */}
               {proximity !== 'arrived' ? (
                 <Pressable
                   onPress={handleOpenInAppMap}
@@ -430,9 +506,10 @@ export default function ActiveTrailScreen() {
                     pressed && styles.enterArHeroButtonPressed,
                   ]}
                   accessibilityRole="button"
-                  accessibilityLabel="Open in-app walking route map"
+                  accessibilityLabel="Explore discovery map and route"
                 >
-                  <Text style={styles.enterArTitle}>WALKING DIRECTIONS</Text>
+                  <Text style={styles.enterArGlyph}>⌖</Text>
+                  <Text style={styles.enterArTitle}>EXPLORE TRAIL MAP</Text>
                   <Text style={styles.enterArChevron}>→</Text>
                 </Pressable>
               ) : (
@@ -540,13 +617,13 @@ export default function ActiveTrailScreen() {
                   {currentStop?.event?.title}
                 </Text>
 
-                {storyContent.fullStoryBody
+                {String(storyContent.fullStoryBody || '')
                   .split('\n\n')
-                  .map((paragraph, idx) => (
+                  .map((paragraph: string, idx: number) => (
                     <Text key={idx} style={styles.storyParagraph}>
                       {paragraph.trim()}
                     </Text>
-                  ))}
+                ))}
 
                 {storyContent.pullQuote && (
                   <View style={styles.quoteBlock}>
@@ -568,7 +645,7 @@ export default function ActiveTrailScreen() {
                 ]}
               >
                 <Text style={styles.nextWaypointText}>
-                  {isLastStop ? 'COMPLETE TRAIL →' : 'NEXT WAYPOINT →'}
+                  {isLastStop ? 'COMPLETE TRAIL →' : 'NEXT CHAPTER →'}
                 </Text>
               </Pressable>
             )}
@@ -730,7 +807,7 @@ export default function ActiveTrailScreen() {
                       ) : (
                         <Text style={styles.liveTelemetryValue}>
                           {isLiveGpsActive && userLocation
-                            ? `GPS Locked • ${userLocation.lat.toFixed(4)}°N, ${userLocation.lng.toFixed(4)}°W`
+                            ? `GPS Locked • ${userLocation.lat.toFixed(5)}°N, ${userLocation.lng.toFixed(5)}°W`
                             : 'Acquiring GPS signal...'}
                         </Text>
                       )}
@@ -774,6 +851,28 @@ const styles = StyleSheet.create({
     paddingBottom: 12,
     zIndex: 25,
   },
+  arrivalToastBanner: {
+    position: 'absolute',
+    left: 16,
+    right: 16,
+    zIndex: 30,
+    backgroundColor: '#38E8E1',
+    borderRadius: 14,
+    paddingVertical: 11,
+    paddingHorizontal: 14,
+    shadowColor: '#38E8E1',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.45,
+    shadowRadius: 10,
+    elevation: 8,
+  },
+  arrivalToastText: {
+    color: '#0A0A0C',
+    fontSize: 11.5,
+    fontWeight: '900',
+    letterSpacing: 1.1,
+    textAlign: 'center',
+  },
   backButton: {
     width: 38,
     height: 38,
@@ -796,9 +895,9 @@ const styles = StyleSheet.create({
   headerFigureTitle: {
     flex: 1,
     color: '#FFFFFF',
-    fontSize: 12.5,
+    fontSize: 11.5,
     fontWeight: '800',
-    letterSpacing: 2.2,
+    letterSpacing: 1.8,
     textAlign: 'left',
     marginLeft: 10,
     marginRight: 6,
@@ -811,31 +910,38 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 6,
   },
-  mapTogglePill: {
+  segmentedSwitcher: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: 'rgba(10, 12, 18, 0.85)',
+    borderRadius: 18,
+    borderWidth: 0.75,
+    borderColor: 'rgba(56, 232, 225, 0.45)',
+    padding: 2,
+  },
+  segmentButton: {
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 15,
+  },
+  segmentButtonActive: {
+    backgroundColor: '#38E8E1',
+  },
+  segmentText: {
+    color: '#CBD5E1',
+    fontSize: 9,
+    fontWeight: '800',
+    letterSpacing: 1,
+  },
+  segmentTextActive: {
+    color: '#0A0A0C',
+    fontWeight: '900',
+  },
+  statusPill: {
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: 16,
-    backgroundColor: 'rgba(10, 10, 12, 0.72)',
-    borderWidth: 0.75,
-    borderColor: 'rgba(56, 232, 225, 0.5)',
-  },
-  mapTogglePillActive: {
-    backgroundColor: '#38E8E1',
-  },
-  mapToggleText: {
-    color: '#38E8E1',
-    fontSize: 9.5,
-    fontWeight: '800',
-    letterSpacing: 1.3,
-  },
-  mapToggleTextActive: {
-    color: '#0A0A0C',
-  },
-  statusPill: {
-    paddingHorizontal: 11,
-    paddingVertical: 5,
-    borderRadius: 16,
-    backgroundColor: 'rgba(10, 10, 12, 0.6)',
+    backgroundColor: 'rgba(10, 10, 12, 0.65)',
     borderWidth: 0.75,
     borderColor: 'rgba(255, 255, 255, 0.25)',
   },
@@ -849,9 +955,9 @@ const styles = StyleSheet.create({
   },
   statusPillText: {
     color: '#FFFFFF',
-    fontSize: 9.5,
+    fontSize: 9,
     fontWeight: '800',
-    letterSpacing: 1.4,
+    letterSpacing: 1.2,
   },
   statusPillTextArrived: {
     color: '#0A0A0C',

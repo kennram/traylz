@@ -4,17 +4,16 @@ import {
   Text,
   Pressable,
   StyleSheet,
-  Platform,
   ActivityIndicator,
   Animated,
   Easing,
 } from 'react-native';
 import MapView, { Circle, Marker, Polyline } from 'react-native-maps';
-import { useAudioPlayer, setAudioModeAsync } from 'expo-audio';
-
-// Subtle harmonic arrival chime (swap with a local require('@/assets/sounds/arrival.mp3') anytime)
-const ARRIVAL_CHIME_URI =
-  'https://assets.mixkit.co/active_storage/sfx/2869/2869-preview.mp3';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import {
+  HISTORY_CURIOSITIES,
+  TrailCuriosity,
+} from '../data/dublin/history';
 
 export interface TrailMapStop {
   event: any;
@@ -30,7 +29,7 @@ interface TrailRouteMapProps {
   isLiveGpsActive?: boolean;
   onEnableLiveGps?: () => void;
   onEnterAR: () => void;
-  onSwitchToStory: () => void;
+  onSwitchToStory: (stopIndex?: number) => void;
 }
 
 interface LatLng {
@@ -43,125 +42,166 @@ interface RouteLegData {
   distanceMeters: number;
   durationSeconds: number;
   nextInstruction: string;
+  directionGlyph: string;
   nextStepDistanceMeters: number;
 }
 
 const OBSIDIAN_MAP_STYLE = [
-  { elementType: 'geometry', stylers: [{ color: '#07090e' }] },
-  { elementType: 'labels.icon', stylers: [{ visibility: 'off' }] },
-  { elementType: 'labels.text.fill', stylers: [{ color: '#5c667a' }] },
+  { elementType: 'geometry', stylers: [{ color: '#0d111a' }] },
+  { elementType: 'labels.text.fill', stylers: [{ color: '#8a96ad' }] },
   { elementType: 'labels.text.stroke', stylers: [{ color: '#07090e' }] },
-  {
-    featureType: 'administrative.neighborhood',
-    elementType: 'labels.text.fill',
-    stylers: [{ color: '#38e8e1' }, { lightness: -35 }],
-  },
-  {
-    featureType: 'poi',
-    elementType: 'geometry',
-    stylers: [{ color: '#0b0e16' }],
-  },
   {
     featureType: 'poi.park',
     elementType: 'geometry',
-    stylers: [{ color: '#091414' }],
+    stylers: [{ color: '#102420' }],
   },
   {
     featureType: 'road',
     elementType: 'geometry',
-    stylers: [{ color: '#141a26' }],
-  },
-  {
-    featureType: 'road',
-    elementType: 'geometry.stroke',
-    stylers: [{ color: '#0b0e14' }],
+    stylers: [{ color: '#222b3d' }],
   },
   {
     featureType: 'road.arterial',
     elementType: 'geometry',
-    stylers: [{ color: '#1d2638' }],
-  },
-  {
-    featureType: 'road.highway',
-    elementType: 'geometry',
-    stylers: [{ color: '#232f45' }],
-  },
-  {
-    featureType: 'road',
-    elementType: 'labels.text.fill',
-    stylers: [{ color: '#6b768c' }],
+    stylers: [{ color: '#2e3b52' }],
   },
   {
     featureType: 'water',
     elementType: 'geometry',
-    stylers: [{ color: '#03060c' }],
+    stylers: [{ color: '#071224' }],
   },
 ];
 
 const ROUTE_CACHE: Record<string, RouteLegData> = {};
 
-function formatTurnInstruction(step: any): string {
-  if (!step) return 'Follow highlighted route';
+function haversineMeters(a: LatLng, b: LatLng): number {
+  const R = 6371000;
+  const toRad = (d: number) => (d * Math.PI) / 180;
+  const dLat = toRad(b.latitude - a.latitude);
+  const dLon = toRad(b.longitude - a.longitude);
+  const lat1 = toRad(a.latitude);
+  const lat2 = toRad(b.latitude);
+  const h =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) ** 2;
+  return Math.round(2 * R * Math.asin(Math.sqrt(h)));
+}
+
+function getDirectionGlyph(step: any): string {
+  const type = (step?.maneuver?.type || '').toLowerCase();
+  const modifier = (step?.maneuver?.modifier || '').toLowerCase();
+
+  if (type === 'arrive') return '✦';
+  if (modifier.includes('uturn')) return '↶';
+  if (modifier.includes('sharp left') || modifier === 'left') return '↰';
+  if (modifier.includes('slight left')) return '↖';
+  if (modifier.includes('sharp right') || modifier === 'right') return '↱';
+  if (modifier.includes('slight right')) return '↗';
+  return '↑';
+}
+
+function formatGentlePathCue(step: any): string {
+  if (!step) return 'Follow the parkland path';
   const type = step.maneuver?.type || '';
   const modifier = step.maneuver?.modifier || '';
-  const street = step.name ? ` onto ${step.name}` : '';
+  const pathName = step.name ? `along ${step.name}` : 'along the park path';
 
-  if (type === 'arrive') return 'Arrive at destination';
-  if (type === 'depart') return `Head ${modifier || 'forward'}${street}`;
-  if (type === 'turn') return `Turn ${modifier}${street}`;
-  if (type === 'continue' || type === 'new name') {
-    return `Continue${street}`;
+  if (type === 'arrive') return 'Landmark just ahead';
+  if (type === 'turn') return `Bear ${modifier} ${pathName}`;
+  if (type === 'depart') return `Stroll ${modifier || 'ahead'} ${pathName}`;
+  if (modifier && modifier !== 'straight') {
+    return `Keep ${modifier} ${pathName}`;
   }
-  if (modifier) return `Keep ${modifier}${street}`;
-  return street ? `Follow ${step.name}` : 'Continue along path';
+  return step.name ? `Follow ${step.name}` : 'Continue along the park path';
+}
+
+async function queryFootRouter(
+  baseUrl: string,
+  points: LatLng[]
+): Promise<RouteLegData | null> {
+  const coordsStr = points
+    .map((p) => `${p.longitude},${p.latitude}`)
+    .join(';');
+  const url = `${baseUrl}/${coordsStr}?overview=full&geometries=geojson&steps=true`;
+
+  const res = await fetch(url);
+  if (!res.ok) return null;
+  const json = await res.json();
+  const route = json?.routes?.[0];
+  const coords: [number, number][] | undefined = route?.geometry?.coordinates;
+
+  if (!coords || coords.length === 0) return null;
+
+  const steps = route?.legs?.[0]?.steps || [];
+  const activeStep = steps.length > 1 ? steps[1] : steps[0];
+
+  return {
+    coordinates: coords.map(([lng, lat]) => ({
+      latitude: lat,
+      longitude: lng,
+    })),
+    distanceMeters: Math.round(route.distance ?? 0),
+    durationSeconds: Math.round(route.duration ?? 0),
+    nextInstruction: formatGentlePathCue(activeStep),
+    directionGlyph: getDirectionGlyph(activeStep),
+    nextStepDistanceMeters: Math.round(activeStep?.distance ?? 0),
+  };
 }
 
 async function fetchWalkingLeg(
   from: LatLng,
-  to: LatLng
+  to: LatLng,
+  viaWaypoints?: { lat: number; lng: number }[]
 ): Promise<RouteLegData> {
-  const key = `${from.latitude.toFixed(4)},${from.longitude.toFixed(
-    4
-  )}->${to.latitude.toFixed(4)},${to.longitude.toFixed(4)}`;
+  const allPoints: LatLng[] = [
+    from,
+    ...(viaWaypoints || []).map((wp) => ({
+      latitude: wp.lat,
+      longitude: wp.lng,
+    })),
+    to,
+  ];
+
+  const key = allPoints
+    .map((p) => `${p.latitude.toFixed(5)},${p.longitude.toFixed(5)}`)
+    .join('->');
 
   if (ROUTE_CACHE[key]) {
     return ROUTE_CACHE[key];
   }
 
   try {
-    const url = `https://router.project-osrm.org/route/v1/foot/${from.longitude},${from.latitude};${to.longitude},${to.latitude}?overview=full&geometries=geojson&steps=true`;
-    const res = await fetch(url);
-    if (!res.ok) throw new Error('Routing failed');
-    const json = await res.json();
-    const route = json?.routes?.[0];
-    const coords: [number, number][] | undefined =
-      route?.geometry?.coordinates;
+    const osmFoot = await queryFootRouter(
+      'https://routing.openstreetmap.de/routed-foot/route/v1/foot',
+      allPoints
+    );
+    if (osmFoot) {
+      ROUTE_CACHE[key] = osmFoot;
+      return osmFoot;
+    }
 
-    if (!coords || coords.length === 0) throw new Error('No coords');
+    const osrmFallback = await queryFootRouter(
+      'https://router.project-osrm.org/route/v1/foot',
+      allPoints
+    );
+    if (osrmFallback) {
+      ROUTE_CACHE[key] = osrmFallback;
+      return osrmFallback;
+    }
 
-    const steps = route?.legs?.[0]?.steps || [];
-    const activeStep = steps.length > 1 ? steps[1] : steps[0];
-
-    const data: RouteLegData = {
-      coordinates: coords.map(([lng, lat]) => ({
-        latitude: lat,
-        longitude: lng,
-      })),
-      distanceMeters: Math.round(route.distance ?? 0),
-      durationSeconds: Math.round(route.duration ?? 0),
-      nextInstruction: formatTurnInstruction(activeStep),
-      nextStepDistanceMeters: Math.round(activeStep?.distance ?? 0),
-    };
-
-    ROUTE_CACHE[key] = data;
-    return data;
+    throw new Error('No footpath route returned');
   } catch {
+    let totalDist = 0;
+    for (let i = 0; i < allPoints.length - 1; i++) {
+      totalDist += haversineMeters(allPoints[i], allPoints[i + 1]);
+    }
     return {
-      coordinates: [from, to],
-      distanceMeters: 0,
-      durationSeconds: 0,
-      nextInstruction: 'Walk toward highlighted waypoint',
-      nextStepDistanceMeters: 0,
+      coordinates: allPoints,
+      distanceMeters: totalDist,
+      durationSeconds: Math.round(totalDist / 1.25),
+      nextInstruction: 'Follow the parkland path',
+      directionGlyph: '↑',
+      nextStepDistanceMeters: totalDist,
     };
   }
 }
@@ -176,16 +216,25 @@ export default function TrailRouteMap({
   onEnterAR,
   onSwitchToStory,
 }: TrailRouteMapProps) {
+  const insets = useSafeAreaInsets();
   const mapRef = useRef<MapView | null>(null);
   const [selectedStopIndex, setSelectedStopIndex] = useState(currentStopIndex);
+  const [selectedCuriosity, setSelectedCuriosity] =
+    useState<TrailCuriosity | null>(null);
+  const [nearbyCuriosity, setNearbyCuriosity] =
+    useState<TrailCuriosity | null>(null);
+  const [discoveredCuriosityIds, setDiscoveredCuriosityIds] = useState<
+    string[]
+  >([]);
   const [legDataList, setLegDataList] = useState<RouteLegData[]>([]);
   const [userToStopLeg, setUserToStopLeg] = useState<RouteLegData | null>(null);
   const [isRouting, setIsRouting] = useState(false);
   const [followUser, setFollowUser] = useState(false);
+  const [isHighContrastDay, setIsHighContrastDay] = useState(false);
 
   const isArrived = proximity === 'arrived';
+  const isApproaching = proximity === 'approaching';
 
-  // Continuous radar pulse animation for active node & user beacon
   const pulseAnim = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
@@ -213,36 +262,40 @@ export default function TrailRouteMap({
     outputRange: [0.75, 0.25, 0],
   });
 
-  // Arrival sound chime using expo-audio
-  const arrivalPlayer = useAudioPlayer({ uri: ARRIVAL_CHIME_URI });
-  const prevProximityRef = useRef(proximity);
-
-  useEffect(() => {
-    setAudioModeAsync({
-      playsInSilentMode: true,
-    }).catch(() => {});
-  }, []);
-
-  useEffect(() => {
-    if (prevProximityRef.current !== 'arrived' && proximity === 'arrived') {
-      try {
-        arrivalPlayer.seekTo(0);
-        arrivalPlayer.play();
-      } catch {}
-    }
-    prevProximityRef.current = proximity;
-  }, [proximity, arrivalPlayer]);
-
   useEffect(() => {
     setSelectedStopIndex(currentStopIndex);
+    setSelectedCuriosity(null);
   }, [currentStopIndex]);
 
-  // Automatically release camera follow lock upon arrival so the landmark takes center stage
   useEffect(() => {
     if (isArrived) {
       setFollowUser(false);
     }
   }, [isArrived]);
+
+  // Ambient proximity check for passing monuments & curiosities
+  useEffect(() => {
+    if (!userLocation) {
+      setNearbyCuriosity(null);
+      return;
+    }
+    let activeNearby: TrailCuriosity | null = null;
+    for (const curiosity of HISTORY_CURIOSITIES) {
+      const dist = haversineMeters(
+        { latitude: userLocation.lat, longitude: userLocation.lng },
+        { latitude: curiosity.lat, longitude: curiosity.lng }
+      );
+      if (dist <= curiosity.radius_m) {
+        activeNearby = curiosity;
+        if (!discoveredCuriosityIds.includes(curiosity.id)) {
+          setDiscoveredCuriosityIds((prev) => [...prev, curiosity.id]);
+          setSelectedCuriosity(curiosity);
+        }
+        break;
+      }
+    }
+    setNearbyCuriosity(activeNearby);
+  }, [userLocation, discoveredCuriosityIds]);
 
   const validStops = useMemo(
     () =>
@@ -268,7 +321,6 @@ export default function TrailRouteMap({
     [validStops]
   );
 
-  // Fetch street-by-street pedestrian paths between all trail stops
   useEffect(() => {
     let cancelled = false;
     if (stopCoordinates.length < 2) {
@@ -278,9 +330,11 @@ export default function TrailRouteMap({
 
     setIsRouting(true);
     Promise.all(
-      stopCoordinates.slice(0, -1).map((from, idx) =>
-        fetchWalkingLeg(from, stopCoordinates[idx + 1])
-      )
+      stopCoordinates.slice(0, -1).map((from, idx) => {
+        const nextStop = validStops[idx + 1];
+        const viaWaypoints = nextStop?.event?.route_waypoints;
+        return fetchWalkingLeg(from, stopCoordinates[idx + 1], viaWaypoints);
+      })
     )
       .then((legs) => {
         if (!cancelled) setLegDataList(legs);
@@ -292,13 +346,12 @@ export default function TrailRouteMap({
     return () => {
       cancelled = true;
     };
-  }, [stopCoordinates]);
+  }, [stopCoordinates, validStops]);
 
   const activeStop = validStops[currentStopIndex] || validStops[0];
   const focusedStop = validStops[selectedStopIndex] || activeStop;
   const isViewingActiveStop = selectedStopIndex === currentStopIndex;
 
-  // Fetch live turn-by-turn walking route from User's current GPS -> Active Stop (while walking)
   useEffect(() => {
     let cancelled = false;
     if (!userLocation || !activeStop?.gps || isArrived) {
@@ -318,28 +371,26 @@ export default function TrailRouteMap({
     };
   }, [userLocation, activeStop, isArrived]);
 
-  // Smoothly follow the user's footsteps as they walk when Follow Mode is enabled
   useEffect(() => {
     if (followUser && userLocation && mapRef.current) {
       mapRef.current.animateCamera(
-      {
-        center: {
-          latitude: userLocation.lat - 0.0008,
-          longitude: userLocation.lng,
+        {
+          center: {
+            latitude: userLocation.lat - 0.0005,
+            longitude: userLocation.lng,
+          },
+          pitch: 35,
+          zoom: 17.5,
         },
-        pitch: 45,
-        zoom: 17,
-      },
-      { duration: 500 }
-    );
+        { duration: 500 }
+      );
     }
   }, [followUser, userLocation]);
 
-  // Center on selected stop (zoom closer when arrived at landmark)
   useEffect(() => {
-    if (!followUser && focusedStop?.gps && mapRef.current) {
-      const delta = isArrived && isViewingActiveStop ? 0.0055 : 0.015;
-      const latOffset = isArrived && isViewingActiveStop ? 0.0009 : 0.0022;
+    if (!followUser && focusedStop?.gps && mapRef.current && !selectedCuriosity) {
+      const delta = isArrived && isViewingActiveStop ? 0.0035 : 0.009;
+      const latOffset = isArrived && isViewingActiveStop ? 0.0006 : 0.0014;
       mapRef.current.animateToRegion(
         {
           latitude: focusedStop.gps.lat - latOffset,
@@ -350,7 +401,7 @@ export default function TrailRouteMap({
         550
       );
     }
-  }, [focusedStop, followUser, isArrived, isViewingActiveStop]);
+  }, [focusedStop, followUser, isArrived, isViewingActiveStop, selectedCuriosity]);
 
   const completedStreetCoords = useMemo(() => {
     if (legDataList.length === 0) {
@@ -372,17 +423,17 @@ export default function TrailRouteMap({
   const initialRegion = useMemo(() => {
     if (focusedStop?.gps) {
       return {
-        latitude: focusedStop.gps.lat - 0.002,
+        latitude: focusedStop.gps.lat - 0.0014,
         longitude: focusedStop.gps.lng,
-        latitudeDelta: 0.018,
-        longitudeDelta: 0.018,
+        latitudeDelta: 0.009,
+        longitudeDelta: 0.009,
       };
     }
     return {
-      latitude: 53.3438,
-      longitude: -6.2546,
-      latitudeDelta: 0.035,
-      longitudeDelta: 0.035,
+      latitude: 53.3705,
+      longitude: -6.1755,
+      latitudeDelta: 0.012,
+      longitudeDelta: 0.012,
     };
   }, [focusedStop]);
 
@@ -399,9 +450,15 @@ export default function TrailRouteMap({
 
   const handleFitAllStops = () => {
     setFollowUser(false);
+    setSelectedCuriosity(null);
     if (stopCoordinates.length > 0 && mapRef.current) {
       mapRef.current.fitToCoordinates(stopCoordinates, {
-        edgePadding: { top: 150, right: 48, bottom: 250, left: 48 },
+        edgePadding: {
+          top: insets.top + 115,
+          right: 48,
+          bottom: Math.max(insets.bottom, 12) + 245,
+          left: 48,
+        },
         animated: true,
       });
     }
@@ -417,19 +474,85 @@ export default function TrailRouteMap({
 
   const geofenceRadius = activeStop?.gps?.geofence_radius_m || 25;
 
+  const topOverlayTop = insets.top + 54;
+  const bottomCardBottom = Math.max(insets.bottom, 12) + 86;
+
+  // Context-aware top card text (adapts automatically as user walks & arrives)
+  const topCardState = useMemo(() => {
+    if (isArrived) {
+      return {
+        mode: 'arrived' as const,
+        glyph: '✦',
+        badge: `ON SITE • CHAPTER ${currentStopIndex + 1} UNLOCKED`,
+        headline:
+          activeStop?.event?.hook_line ||
+          `You have arrived at ${activeStop?.place?.name}.`,
+        subline: 'Read the full chronicle or open AR Lens below',
+      };
+    }
+
+    if (nearbyCuriosity) {
+      return {
+        mode: 'curiosity' as const,
+        glyph: '✦',
+        badge: `PASSING BY • ${nearbyCuriosity.era.toUpperCase()}`,
+        headline: `${nearbyCuriosity.title}: ${nearbyCuriosity.subtitle}`,
+        subline: 'Field curiosity spotted along your path',
+      };
+    }
+
+    if (isApproaching) {
+      return {
+        mode: 'approaching' as const,
+        glyph: '◉',
+        badge: `JUST AHEAD • CHAPTER ${currentStopIndex + 1}`,
+        headline:
+          activeStop?.event?.script_outline ||
+          activeStop?.event?.hook_line ||
+          `Look ahead for ${activeStop?.place?.name}.`,
+        subline: 'Eyes up — landmark is within 80 metres',
+      };
+    }
+
+    return {
+      mode: 'enroute' as const,
+      glyph: currentLeg?.directionGlyph || '↑',
+      badge: `CHAPTER ${selectedStopIndex + 1} FIELD CLUE`,
+      headline:
+        focusedStop?.event?.walking_hook ||
+        focusedStop?.event?.hook_line ||
+        'Follow the parkland avenues of St. Anne’s.',
+      subline:
+        currentLeg && currentLeg.distanceMeters > 0
+          ? `${currentLeg.nextInstruction} • ~${etaMinutes} min stroll`
+          : `Chapter ${selectedStopIndex + 1} of ${validStops.length}`,
+    };
+  }, [
+    isArrived,
+    isApproaching,
+    nearbyCuriosity,
+    currentStopIndex,
+    selectedStopIndex,
+    activeStop,
+    focusedStop,
+    currentLeg,
+    etaMinutes,
+    validStops.length,
+  ]);
+
   return (
     <View style={styles.container}>
       <MapView
-      ref={mapRef}
-      style={styles.map}
-      initialRegion={initialRegion}
-      mapType={Platform.OS === 'ios' ? 'mutedStandard' : 'standard'}
-      userInterfaceStyle="dark"
-      customMapStyle={OBSIDIAN_MAP_STYLE}
-      showsUserLocation={false}
-      showsBuildings={false}
-      showsCompass={false}
-    >
+        ref={mapRef}
+        style={styles.map}
+        initialRegion={initialRegion}
+        mapType="standard"
+        userInterfaceStyle={isHighContrastDay ? 'light' : 'dark'}
+        customMapStyle={isHighContrastDay ? undefined : OBSIDIAN_MAP_STYLE}
+        showsUserLocation={false}
+        showsBuildings={true}
+        showsCompass={false}
+      >
         {/* Active Landmark Geofence Zone Ring */}
         {activeStop?.gps && (
           <Circle
@@ -441,14 +564,14 @@ export default function TrailRouteMap({
             fillColor={
               isArrived
                 ? 'rgba(56, 232, 225, 0.24)'
-                : 'rgba(56, 232, 225, 0.08)'
+                : 'rgba(56, 232, 225, 0.09)'
             }
             strokeColor={
               isArrived
                 ? 'rgba(56, 232, 225, 0.9)'
-                : 'rgba(56, 232, 225, 0.35)'
+                : 'rgba(56, 232, 225, 0.42)'
             }
-            strokeWidth={isArrived ? 2 : 1}
+            strokeWidth={isArrived ? 2 : 1.25}
           />
         )}
 
@@ -467,24 +590,27 @@ export default function TrailRouteMap({
         {remainingStreetCoords.length > 1 && (
           <Polyline
             coordinates={remainingStreetCoords}
-            strokeColor="#38E8E1"
-            strokeWidth={3.5}
+            strokeColor="#0EA5E9"
+            strokeWidth={4}
             lineDashPattern={[7, 5]}
             lineCap="round"
             lineJoin="round"
           />
         )}
 
-        {/* Live User GPS -> Active Landmark Street Path (While Walking) */}
-        {!isArrived && userToStopLeg && userToStopLeg.coordinates.length > 1 && (
-          <Polyline
-            coordinates={userToStopLeg.coordinates}
-            strokeColor="#FBBF24"
-            strokeWidth={4}
-            lineCap="round"
-            lineJoin="round"
-          />
-        )}
+        {/* Live User GPS -> Active Landmark Path (Only when Compass tracking is active) */}
+        {!isArrived &&
+          followUser &&
+          userToStopLeg &&
+          userToStopLeg.coordinates.length > 1 && (
+            <Polyline
+              coordinates={userToStopLeg.coordinates}
+              strokeColor="#F59E0B"
+              strokeWidth={4}
+              lineCap="round"
+              lineJoin="round"
+            />
+          )}
 
         {/* Custom Pulsing Cyan User GPS Marker */}
         {userLocation && (
@@ -510,11 +636,57 @@ export default function TrailRouteMap({
           </Marker>
         )}
 
-        {/* Landmark Waypoint Pins */}
+        {/* Passing Monuments & Curiosities (Ambient ✦ Pins) */}
+        {HISTORY_CURIOSITIES.map((curiosity) => {
+          const isSelected = selectedCuriosity?.id === curiosity.id;
+          const isDiscovered = discoveredCuriosityIds.includes(curiosity.id);
+          return (
+            <Marker
+              key={curiosity.id}
+              coordinate={{
+                latitude: curiosity.lat,
+                longitude: curiosity.lng,
+              }}
+              anchor={{ x: 0.5, y: 0.5 }}
+              onPress={() => {
+                setFollowUser(false);
+                setSelectedCuriosity(curiosity);
+                mapRef.current?.animateToRegion(
+                  {
+                    latitude: curiosity.lat - 0.001,
+                    longitude: curiosity.lng,
+                    latitudeDelta: 0.006,
+                    longitudeDelta: 0.006,
+                  },
+                  450
+                );
+              }}
+            >
+              <View
+                style={[
+                  styles.curiosityPin,
+                  isDiscovered && styles.curiosityPinDiscovered,
+                  isSelected && styles.curiosityPinSelected,
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.curiosityGlyph,
+                    (isDiscovered || isSelected) && styles.curiosityGlyphDark,
+                  ]}
+                >
+                  ✦
+                </Text>
+              </View>
+            </Marker>
+          );
+        })}
+
+        {/* Main Chapter Waypoint Pins (1–6) */}
         {validStops.map((stop) => {
           const idx = stop.originalIndex;
           const isCurrent = idx === currentStopIndex;
-          const isSelected = idx === selectedStopIndex;
+          const isSelected = !selectedCuriosity && idx === selectedStopIndex;
           const isVisited = idx < currentStopIndex;
           const isGem = Boolean(stop.event?.is_hidden_gem);
 
@@ -528,6 +700,7 @@ export default function TrailRouteMap({
               anchor={{ x: 0.5, y: 0.5 }}
               onPress={() => {
                 setFollowUser(false);
+                setSelectedCuriosity(null);
                 setSelectedStopIndex(idx);
               }}
             >
@@ -568,54 +741,97 @@ export default function TrailRouteMap({
         })}
       </MapView>
 
-      {/* Dark Nocturnal Contrast Veil so Map Matches #0A0A0C Brand */}
-      <View style={styles.darkAtmosphereTint} pointerEvents="none" />
-
-      {/* Top Turn-by-Turn Walking Strip OR Arrival Unlocked Banner */}
-      <View style={styles.topOverlayStack} pointerEvents="box-none">
-        {isArrived ? (
-          <Pressable
-            onPress={onSwitchToStory}
-            style={({ pressed }) => [
-              styles.arrivalBanner,
-              pressed && { opacity: 0.9 },
+      {/* Read-Only Context-Aware Field HUD (Never Truncated, Non-Clickable) */}
+      <View
+        style={[styles.topOverlayStack, { top: topOverlayTop }]}
+        pointerEvents="box-none"
+      >
+        <View
+          style={[
+            styles.whisperBanner,
+            topCardState.mode === 'arrived' && styles.whisperBannerArrived,
+            topCardState.mode === 'curiosity' && styles.whisperBannerCuriosity,
+            topCardState.mode === 'approaching' &&
+              styles.whisperBannerApproaching,
+          ]}
+        >
+          <View
+            style={[
+              styles.whisperGlyphBox,
+              topCardState.mode === 'arrived' && styles.whisperGlyphBoxArrived,
+              topCardState.mode === 'curiosity' &&
+                styles.whisperGlyphBoxCuriosity,
             ]}
           >
-            <View style={styles.arrivalIconBox}>
-              <Text style={styles.arrivalGlyph}>✦</Text>
-            </View>
-            <View style={styles.turnTextCol}>
-              <Text style={styles.arrivalTitle}>
-                YOU’VE ARRIVED • STORY UNLOCKED
-              </Text>
-              <Text style={styles.arrivalSubtitle} numberOfLines={1}>
-                Tap to read & listen to {activeStop?.place?.name}
-              </Text>
-            </View>
-            <Text style={styles.arrivalChevron}>→</Text>
-          </Pressable>
-        ) : (
-          currentLeg && (
-            <View style={styles.turnBanner}>
-              <View style={styles.turnIconBox}>
-                <Text style={styles.turnArrow}>↱</Text>
-              </View>
-              <View style={styles.turnTextCol}>
-                <Text style={styles.turnInstruction} numberOfLines={1}>
-                  {currentLeg.nextInstruction}
-                </Text>
-                <Text style={styles.turnMeta}>
-                  {currentLeg.distanceMeters > 0
-                    ? `${currentLeg.distanceMeters}m • ${etaMinutes} min walk`
-                    : `Stop ${currentStopIndex + 1} of ${validStops.length}`}
-                </Text>
-              </View>
-              {isRouting && <ActivityIndicator size="small" color="#38E8E1" />}
-            </View>
-          )
-        )}
+            <Text
+              style={[
+                styles.whisperGlyph,
+                topCardState.mode === 'arrived' && styles.whisperGlyphDark,
+                topCardState.mode === 'curiosity' &&
+                  styles.whisperGlyphCuriosity,
+              ]}
+            >
+              {topCardState.glyph}
+            </Text>
+          </View>
 
+          <View style={styles.turnTextCol}>
+            <Text
+              style={[
+                styles.whisperBadge,
+                topCardState.mode === 'arrived' && styles.whisperBadgeDark,
+                topCardState.mode === 'curiosity' &&
+                  styles.whisperBadgeCuriosity,
+              ]}
+            >
+              {topCardState.badge}
+            </Text>
+
+            <Text
+              style={[
+                styles.whisperClue,
+                topCardState.mode === 'arrived' && styles.whisperClueDark,
+              ]}
+            >
+              {topCardState.headline}
+            </Text>
+
+            <Text
+              style={[
+                styles.whisperMeta,
+                topCardState.mode === 'arrived' && styles.whisperMetaDark,
+                topCardState.mode === 'curiosity' &&
+                  styles.whisperMetaCuriosity,
+              ]}
+            >
+              {topCardState.subline}
+            </Text>
+          </View>
+
+          {isRouting && topCardState.mode === 'enroute' && (
+            <ActivityIndicator size="small" color="#38E8E1" />
+          )}
+        </View>
+
+        {/* Compact Discovery Controls */}
         <View style={styles.mapActionRow}>
+          <Pressable
+            onPress={() => setIsHighContrastDay((v) => !v)}
+            style={[
+              styles.controlPill,
+              isHighContrastDay && styles.controlPillActive,
+            ]}
+          >
+            <Text
+              style={[
+                styles.controlPillText,
+                isHighContrastDay && styles.controlPillTextActive,
+              ]}
+            >
+              {isHighContrastDay ? '☀ DAY' : '◐ NIGHT'}
+            </Text>
+          </Pressable>
+
           {!isArrived && (
             <Pressable
               onPress={handleToggleFollow}
@@ -630,53 +846,100 @@ export default function TrailRouteMap({
                   followUser && styles.controlPillTextActive,
                 ]}
               >
-                {followUser ? '◉ TRACKING YOU' : '◎ FOLLOW ME'}
+                {followUser ? '◉ COMPASS ON' : '◎ COMPASS'}
               </Text>
             </Pressable>
           )}
 
           <Pressable onPress={handleFitAllStops} style={styles.controlPill}>
             <Text style={styles.controlPillText}>
-              ⌖ ROUTE ({validStops.length})
+              ⌖ OVERVIEW ({validStops.length})
             </Text>
           </Pressable>
         </View>
       </View>
 
-      {/* Bottom Selected/Active Stop Card */}
-      {focusedStop && (
+      {/* Bottom Story Dossier Card (Curiosity Micro-Card OR Chapter Card) */}
+      {selectedCuriosity ? (
         <View
           style={[
             styles.bottomCard,
-            isArrived && isViewingActiveStop && styles.bottomCardArrived,
+            styles.bottomCardCuriosity,
+            { bottom: bottomCardBottom },
           ]}
         >
           <View style={styles.cardTopRow}>
-            <Text style={styles.stopCounter}>
-              {isArrived && isViewingActiveStop
-                ? `✦ ON SITE • STOP ${selectedStopIndex + 1} OF ${validStops.length}`
-                : `STOP ${selectedStopIndex + 1} OF ${validStops.length}${
-                    focusedStop.event?.is_hidden_gem ? '  •  ★ HIDDEN GEM' : ''
-                  }`}
+            <Text style={styles.curiosityBadge}>
+              ✦ PASSING MONUMENT • {selectedCuriosity.era.toUpperCase()}
             </Text>
-            <Pressable onPress={onSwitchToStory}>
-              <Text style={styles.storyLink}>
-                {isArrived && isViewingActiveStop ? 'OPEN STORY →' : 'BACK TO TRAIL →'}
-              </Text>
+            <Pressable onPress={() => setSelectedCuriosity(null)}>
+              <Text style={styles.storyLink}>CLOSE ✕</Text>
             </Pressable>
           </View>
 
           <Text style={styles.placeTitle} numberOfLines={1}>
-            {focusedStop.place?.name?.toUpperCase()}
+            {selectedCuriosity.title.toUpperCase()}
           </Text>
-          <Text style={styles.eventSubtitle} numberOfLines={1}>
-            {focusedStop.event?.title}
+          <Text style={styles.curiositySubtitle}>
+            {selectedCuriosity.subtitle}
+          </Text>
+          <Text style={styles.curiosityBody}>
+            {selectedCuriosity.story_note}
           </Text>
 
-          {isArrived && isViewingActiveStop ? (
+          <View style={styles.ctaRow}>
+            <Pressable
+              onPress={() => setSelectedCuriosity(null)}
+              style={[styles.ctaButton, styles.ctaButtonSecondary]}
+            >
+              <Text style={[styles.ctaText, styles.ctaTextSecondary]}>
+                ← CHAPTER {selectedStopIndex + 1}
+              </Text>
+            </Pressable>
+
+            <Pressable
+              onPress={() => onSwitchToStory(selectedStopIndex)}
+              style={styles.ctaButton}
+            >
+              <Text style={styles.ctaText}>📖 OPEN STORY</Text>
+            </Pressable>
+          </View>
+        </View>
+      ) : (
+        focusedStop && (
+          <View
+            style={[
+              styles.bottomCard,
+              isArrived && isViewingActiveStop && styles.bottomCardArrived,
+              { bottom: bottomCardBottom },
+            ]}
+          >
+            <View style={styles.cardTopRow}>
+              <Text style={styles.stopCounter}>
+                {isArrived && isViewingActiveStop
+                  ? `✦ ON SITE • CHAPTER ${selectedStopIndex + 1} OF ${validStops.length}`
+                  : `CHAPTER ${selectedStopIndex + 1} OF ${validStops.length}${
+                      focusedStop.event?.is_hidden_gem ? '  •  ★ HIDDEN GEM' : ''
+                    }`}
+              </Text>
+              <Text style={styles.curiosityHint}>
+                {HISTORY_CURIOSITIES.length} ✦ ALONG PATH
+              </Text>
+            </View>
+
+            <Text style={styles.placeTitle} numberOfLines={1}>
+              {focusedStop.place?.name?.toUpperCase()}
+            </Text>
+            <Text style={styles.eventSubtitle} numberOfLines={1}>
+              {focusedStop.event?.title}
+            </Text>
+
             <View style={styles.ctaRow}>
-              <Pressable onPress={onSwitchToStory} style={styles.ctaButton}>
-                <Text style={styles.ctaText}>► UNLOCKED STORY</Text>
+              <Pressable
+                onPress={() => onSwitchToStory(selectedStopIndex)}
+                style={styles.ctaButton}
+              >
+                <Text style={styles.ctaText}>📖 OPEN STORY</Text>
               </Pressable>
 
               <Pressable
@@ -688,31 +951,8 @@ export default function TrailRouteMap({
                 </Text>
               </Pressable>
             </View>
-          ) : (
-            <View style={styles.ctaRow}>
-              <Pressable
-                onPress={handleToggleFollow}
-                style={[
-                  styles.ctaButton,
-                  !followUser && styles.ctaButtonSecondary,
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.ctaText,
-                    !followUser && styles.ctaTextSecondary,
-                  ]}
-                >
-                  {followUser ? '◉ WALKING LIVE' : '◎ WALK ROUTE'}
-                </Text>
-              </Pressable>
-
-              <Pressable onPress={onEnterAR} style={styles.ctaButton}>
-                <Text style={styles.ctaText}>❖ AR LENS</Text>
-              </Pressable>
-            </View>
-          )}
-        </View>
+          </View>
+        )
       )}
     </View>
   );
@@ -725,10 +965,6 @@ const styles = StyleSheet.create({
   },
   map: {
     ...StyleSheet.absoluteFill,
-  },
-  darkAtmosphereTint: {
-    ...StyleSheet.absoluteFill,
-    backgroundColor: 'rgba(7, 9, 14, 0.24)',
   },
   userMarkerWrapper: {
     width: 44,
@@ -752,6 +988,36 @@ const styles = StyleSheet.create({
     backgroundColor: '#38E8E1',
     borderWidth: 2,
     borderColor: '#07090E',
+  },
+  curiosityPin: {
+    width: 24,
+    height: 24,
+    borderRadius: 7,
+    transform: [{ rotate: '45deg' }],
+    backgroundColor: '#1E1B18',
+    borderWidth: 1.5,
+    borderColor: '#FBBF24',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  curiosityPinDiscovered: {
+    backgroundColor: '#FBBF24',
+  },
+  curiosityPinSelected: {
+    width: 30,
+    height: 30,
+    backgroundColor: '#FBBF24',
+    borderColor: '#FFFFFF',
+    borderWidth: 2,
+  },
+  curiosityGlyph: {
+    transform: [{ rotate: '-45deg' }],
+    color: '#FBBF24',
+    fontSize: 11,
+    fontWeight: '900',
+  },
+  curiosityGlyphDark: {
+    color: '#0A0A0C',
   },
   pinWrapper: {
     width: 66,
@@ -811,92 +1077,103 @@ const styles = StyleSheet.create({
   },
   topOverlayStack: {
     position: 'absolute',
-    top: 102,
     left: 16,
     right: 16,
     gap: 8,
   },
-  turnBanner: {
+  whisperBanner: {
     flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: 'rgba(10, 12, 18, 0.92)',
+    alignItems: 'flex-start',
+    backgroundColor: 'rgba(10, 12, 18, 0.94)',
     borderWidth: 0.75,
-    borderColor: 'rgba(56, 232, 225, 0.45)',
+    borderColor: 'rgba(56, 232, 225, 0.38)',
     borderRadius: 16,
     paddingHorizontal: 12,
-    paddingVertical: 10,
+    paddingVertical: 11,
     gap: 10,
   },
-  arrivalBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
+  whisperBannerApproaching: {
+    borderColor: '#38E8E1',
+    borderWidth: 1.25,
+  },
+  whisperBannerCuriosity: {
+    borderColor: 'rgba(251, 191, 36, 0.75)',
+    borderWidth: 1,
+  },
+  whisperBannerArrived: {
     backgroundColor: '#38E8E1',
-    borderRadius: 16,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    gap: 10,
+    borderColor: '#38E8E1',
     shadowColor: '#38E8E1',
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.4,
     shadowRadius: 12,
     elevation: 8,
   },
-  arrivalIconBox: {
+  whisperGlyphBox: {
     width: 32,
     height: 32,
     borderRadius: 10,
-    backgroundColor: 'rgba(10, 10, 12, 0.14)',
+    backgroundColor: 'rgba(56, 232, 225, 0.14)',
     alignItems: 'center',
     justifyContent: 'center',
+    marginTop: 2,
   },
-  arrivalGlyph: {
-    color: '#0A0A0C',
+  whisperGlyphBoxArrived: {
+    backgroundColor: 'rgba(10, 10, 12, 0.14)',
+  },
+  whisperGlyphBoxCuriosity: {
+    backgroundColor: 'rgba(251, 191, 36, 0.18)',
+  },
+  whisperGlyph: {
+    color: '#38E8E1',
     fontSize: 17,
     fontWeight: '900',
   },
-  arrivalTitle: {
+  whisperGlyphDark: {
     color: '#0A0A0C',
-    fontSize: 11.5,
-    fontWeight: '900',
-    letterSpacing: 1.2,
   },
-  arrivalSubtitle: {
-    color: 'rgba(10, 10, 12, 0.82)',
-    fontSize: 12,
-    fontWeight: '700',
-    marginTop: 1,
+  whisperGlyphCuriosity: {
+    color: '#FBBF24',
   },
-  arrivalChevron: {
-    color: '#0A0A0C',
-    fontSize: 18,
-    fontWeight: '900',
-  },
-  turnIconBox: {
-    width: 32,
-    height: 32,
-    borderRadius: 10,
-    backgroundColor: 'rgba(56, 232, 225, 0.16)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  turnArrow: {
+  whisperBadge: {
     color: '#38E8E1',
-    fontSize: 18,
+    fontSize: 9.5,
+    fontWeight: '800',
+    letterSpacing: 1.3,
+    marginBottom: 2,
+  },
+  whisperBadgeDark: {
+    color: '#0A0A0C',
     fontWeight: '900',
+  },
+  whisperBadgeCuriosity: {
+    color: '#FBBF24',
+  },
+  whisperClue: {
+    color: '#F3F4F6',
+    fontSize: 12.5,
+    fontWeight: '600',
+    lineHeight: 17,
+  },
+  whisperClueDark: {
+    color: '#0A0A0C',
+    fontWeight: '700',
+  },
+  whisperMeta: {
+    color: '#9CA3AF',
+    fontSize: 10.5,
+    fontWeight: '700',
+    letterSpacing: 0.3,
+    marginTop: 4,
+  },
+  whisperMetaDark: {
+    color: 'rgba(10, 10, 12, 0.8)',
+  },
+  whisperMetaCuriosity: {
+    color: '#FDE68A',
   },
   turnTextCol: {
     flex: 1,
-  },
-  turnInstruction: {
-    color: '#FFFFFF',
-    fontSize: 13,
-    fontWeight: '800',
-  },
-  turnMeta: {
-    color: '#38E8E1',
-    fontSize: 10.5,
-    fontWeight: '700',
-    marginTop: 1,
   },
   mapActionRow: {
     flexDirection: 'row',
@@ -904,11 +1181,11 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   controlPill: {
-    backgroundColor: 'rgba(10, 12, 18, 0.9)',
+    backgroundColor: 'rgba(10, 12, 18, 0.88)',
     borderWidth: 0.75,
-    borderColor: 'rgba(56, 232, 225, 0.5)',
-    paddingHorizontal: 12,
-    paddingVertical: 7,
+    borderColor: 'rgba(56, 232, 225, 0.45)',
+    paddingHorizontal: 11,
+    paddingVertical: 6,
     borderRadius: 18,
   },
   controlPillActive: {
@@ -918,7 +1195,7 @@ const styles = StyleSheet.create({
     color: '#38E8E1',
     fontSize: 9.5,
     fontWeight: '800',
-    letterSpacing: 1.2,
+    letterSpacing: 1.1,
   },
   controlPillTextActive: {
     color: '#07090E',
@@ -927,13 +1204,15 @@ const styles = StyleSheet.create({
     position: 'absolute',
     left: 16,
     right: 16,
-    bottom: 104,
-    backgroundColor: 'rgba(10, 12, 18, 0.94)',
+    backgroundColor: 'rgba(10, 12, 18, 0.95)',
     borderRadius: 20,
     borderWidth: 0.75,
     borderColor: 'rgba(56, 232, 225, 0.45)',
     padding: 16,
     gap: 6,
+  },
+  bottomCardCuriosity: {
+    borderColor: 'rgba(251, 191, 36, 0.65)',
   },
   bottomCardArrived: {
     borderWidth: 1.5,
@@ -953,7 +1232,19 @@ const styles = StyleSheet.create({
     color: '#38E8E1',
     fontSize: 10,
     fontWeight: '800',
-    letterSpacing: 1.6,
+    letterSpacing: 1.5,
+  },
+  curiosityBadge: {
+    color: '#FBBF24',
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 1.4,
+  },
+  curiosityHint: {
+    color: '#FBBF24',
+    fontSize: 9.5,
+    fontWeight: '700',
+    letterSpacing: 1,
   },
   storyLink: {
     color: '#FFFFFF',
@@ -963,14 +1254,25 @@ const styles = StyleSheet.create({
   },
   placeTitle: {
     color: '#FFFFFF',
-    fontSize: 18,
+    fontSize: 17.5,
     fontWeight: '900',
-    letterSpacing: 1.2,
+    letterSpacing: 1.1,
   },
   eventSubtitle: {
     color: '#C6CDD8',
     fontSize: 12.5,
     fontWeight: '600',
+    marginBottom: 4,
+  },
+  curiositySubtitle: {
+    color: '#FDE68A',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  curiosityBody: {
+    color: '#D1D5DB',
+    fontSize: 12.5,
+    lineHeight: 17,
     marginBottom: 4,
   },
   ctaRow: {
@@ -994,7 +1296,7 @@ const styles = StyleSheet.create({
     color: '#0A0A0C',
     fontSize: 11.5,
     fontWeight: '900',
-    letterSpacing: 1.5,
+    letterSpacing: 1.4,
   },
   ctaTextSecondary: {
     color: '#FFFFFF',
