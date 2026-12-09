@@ -1,17 +1,30 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   ViroARScene,
+  ViroARTrackingTargets,
+  ViroARImageMarker,
+  ViroVideo,
   ViroAmbientLight,
   ViroDirectionalLight,
   ViroNode,
   ViroSphere,
   ViroBox,
   Viro3DObject,
+  ViroText,
   ViroMaterials,
   ViroAnimations,
 } from '@reactvision/react-viro';
 import DataDrivenDiorama from './dioramas/DataDrivenDiorama';
 import { DioramaSpec } from './dioramas/types';
+
+// Register the Rory Gallagher Corner plaque target (physicalWidth in meters)
+ViroARTrackingTargets.createTargets({
+  roryPlaque: {
+    source: require('@/assets/markers/rory-gallagher-plaque.jpg'),
+    orientation: 'Up',
+    physicalWidth: 0.45,
+  },
+});
 
 ViroMaterials.createMaterials({
   cyanCore: {
@@ -42,6 +55,22 @@ ViroMaterials.createMaterials({
   stageRim: {
     diffuseColor: '#38E8E1',
     shininess: 2.5,
+    lightingModel: 'Blinn',
+  },
+  // Retro 1970s stage cabinet materials
+  retroWalnut: {
+    diffuseColor: '#3B2314',
+    shininess: 1.4,
+    lightingModel: 'Blinn',
+  },
+  retroBrass: {
+    diffuseColor: '#D97706',
+    shininess: 4.0,
+    lightingModel: 'Blinn',
+  },
+  retroCreamGrill: {
+    diffuseColor: '#1C1917',
+    shininess: 0.6,
     lightingModel: 'Blinn',
   },
 });
@@ -90,11 +119,18 @@ export interface TraylzARSceneProps {
       isHiddenGem?: boolean;
       gemCollected?: boolean;
       onCollectGem?: () => void;
+      plaqueVideoOpen?: boolean;
+      onPlaqueFound?: () => void;
+      onClosePlaqueVideo?: () => void;
     };
   };
 }
 
 export default function TraylzARScene(props: TraylzARSceneProps) {
+  const [localPlaqueFound, setLocalPlaqueFound] = useState(false);
+  const [camPos, setCamPos] = useState<[number, number, number]>([0, 0, 0]);
+  const [camRot, setCamRot] = useState<[number, number, number]>([0, 0, 0]);
+
   const appProps = props.arSceneNavigator?.viroAppProps || {};
   const wayfinderTheme = appProps.wayfinderTheme || 'sleek_beacon';
   const dioramaSpec = appProps.dioramaSpec || null;
@@ -107,8 +143,29 @@ export default function TraylzARScene(props: TraylzARSceneProps) {
   const isHiddenGem = appProps.isHiddenGem ?? false;
   const gemCollected = appProps.gemCollected ?? false;
 
+  // Use parent state if provided so the HUD button can close the video cleanly
+  const isVideoVisible =
+    typeof appProps.plaqueVideoOpen === 'boolean'
+      ? appProps.plaqueVideoOpen
+      : localPlaqueFound;
+
+  useEffect(() => {
+    if (appProps.plaqueVideoOpen === false) {
+      setLocalPlaqueFound(false);
+    }
+  }, [appProps.plaqueVideoOpen]);
+
+  const handleMarkerFound = () => {
+    setLocalPlaqueFound(true);
+    appProps.onPlaqueFound?.();
+  };
+
+  const handleCloseVideo = () => {
+    setLocalPlaqueFound(false);
+    appProps.onClosePlaqueVideo?.();
+  };
+
   const renderContent = () => {
-    // Tier 1: Multi-prop animated story diorama
     if (dioramaSpec) {
       return (
         <DataDrivenDiorama
@@ -119,7 +176,6 @@ export default function TraylzARScene(props: TraylzARSceneProps) {
       );
     }
 
-    // Tier 2: Single historical 3D artifact (.glb)
     if (tier3dGlb) {
       const sourceObj =
         typeof tier3dGlb === 'string' ? { uri: tier3dGlb } : tier3dGlb;
@@ -133,7 +189,6 @@ export default function TraylzARScene(props: TraylzARSceneProps) {
       );
     }
 
-    // Tier 3: Theme-adaptive spatial wayfinder
     if (wayfinderTheme === 'folklore_wisp') {
       return (
         <ViroNode animation={{ name: 'wispOrbit', run: !isHeld, loop: true }}>
@@ -181,44 +236,165 @@ export default function TraylzARScene(props: TraylzARSceneProps) {
     );
   };
 
+  // Sized to fit comfortably inside portrait iPhone viewport with side margins
+  const vidW = 0.78;
+  const vidH = 0.44;
+
   return (
-    <ViroARScene>
-      <ViroAmbientLight color="#FFFFFF" intensity={420} />
+    <ViroARScene
+      onCameraTransformUpdate={(transform) => {
+        if (isVideoVisible) {
+          setCamPos(transform.position);
+          setCamRot(transform.rotation);
+        }
+      }}
+    >
+      <ViroAmbientLight color="#FFFFFF" intensity={450} />
       <ViroDirectionalLight
-        color="#FFFFFF"
+        color="#FFFBEB"
         direction={[0.3, -1, -0.5]}
-        intensity={900}
+        intensity={950}
       />
 
-      <ViroNode
-        position={[0, 0.12, isHeld ? -1.45 : -1.75]}
-        scale={[scaleMultiplier, scaleMultiplier, scaleMultiplier]}
-      >
-        <ViroNode
-          rotation={[rotationX, rotationY, 0]}
-          animation={{
-            name: 'beaconHover',
-            run: !isHeld && !dioramaSpec,
-            loop: true,
-          }}
-        >
-          {renderContent()}
-        </ViroNode>
+      {/* Trigger-only marker: locks video to screen once plaque is detected */}
+      <ViroARImageMarker
+        target="roryPlaque"
+        onAnchorFound={handleMarkerFound}
+      />
 
-        {isHiddenGem && !gemCollected && (
+      {/* Screen-locked 1970s Retro Cabinet Video Frame */}
+      {isVideoVisible && (
+        <ViroNode position={camPos} rotation={camRot}>
+          <ViroNode position={[0, 0.16, -1.45]} onClick={handleCloseVideo}>
+            {/* Outer Walnut Wood Cabinet Backing */}
+            <ViroBox
+              position={[0, -0.025, -0.035]}
+              width={vidW + 0.11}
+              height={vidH + 0.17}
+              length={0.035}
+              materials={['retroWalnut']}
+            />
+
+            {/* Dark Speaker-Cloth Inner Recess */}
+            <ViroBox
+              position={[0, -0.025, -0.015]}
+              width={vidW + 0.045}
+              height={vidH + 0.105}
+              length={0.02}
+              materials={['retroCreamGrill']}
+            />
+
+            {/* Brushed Brass Bezel Rails (Top, Bottom, Left, Right) */}
+            <ViroBox
+              position={[0, vidH / 2 + 0.014, 0.005]}
+              width={vidW + 0.042}
+              height={0.018}
+              length={0.022}
+              materials={['retroBrass']}
+            />
+            <ViroBox
+              position={[0, -vidH / 2 - 0.014, 0.005]}
+              width={vidW + 0.042}
+              height={0.018}
+              length={0.022}
+              materials={['retroBrass']}
+            />
+            <ViroBox
+              position={[-vidW / 2 - 0.014, 0, 0.005]}
+              width={0.018}
+              height={vidH + 0.046}
+              length={0.022}
+              materials={['retroBrass']}
+            />
+            <ViroBox
+              position={[vidW / 2 + 0.014, 0, 0.005]}
+              width={0.018}
+              height={vidH + 0.046}
+              length={0.022}
+              materials={['retroBrass']}
+            />
+
+            {/* Corner Brass Studs */}
+            {[
+              [-vidW / 2 - 0.036, vidH / 2 + 0.036],
+              [vidW / 2 + 0.036, vidH / 2 + 0.036],
+              [-vidW / 2 - 0.036, -vidH / 2 - 0.068],
+              [vidW / 2 + 0.036, -vidH / 2 - 0.068],
+            ].map(([cx, cy], idx) => (
+              <ViroSphere
+                key={idx}
+                position={[cx, cy, 0.012]}
+                radius={0.01}
+                materials={['retroBrass']}
+                heightSegmentCount={12}
+                widthSegmentCount={12}
+              />
+            ))}
+
+            {/* 16:9 Video Screen */}
+            <ViroVideo
+              source={require('@/assets/videos/rory-gallagher-corner.mp4')}
+              loop={true}
+              paused={false}
+              volume={1.0}
+              width={vidW}
+              height={vidH}
+              position={[0, 0, 0.008]}
+            />
+
+            {/* Single-Line Retro Marquee Nameplate (strictly below brass bezel) */}
+            <ViroText
+              text="RORY GALLAGHER CORNER • 1948–1995"
+              width={4.6}
+              height={0.4}
+              maxLines={1}
+              scale={[0.15, 0.15, 0.15]}
+              position={[0, -vidH / 2 - 0.056, 0.018]}
+              style={{
+                fontFamily: 'Arial',
+                fontSize: 20,
+                fontWeight: 'bold',
+                color: '#FBBF24',
+                textAlignVertical: 'center',
+                textAlign: 'center',
+              }}
+            />
+          </ViroNode>
+        </ViroNode>
+      )}
+
+      {/* Default floating stop diorama / spatial beacon */}
+      {!isVideoVisible && (
+        <ViroNode
+          position={[0, 0.12, isHeld ? -1.45 : -1.75]}
+          scale={[scaleMultiplier, scaleMultiplier, scaleMultiplier]}
+        >
           <ViroNode
-            position={[0.62, -0.05, 0.15]}
-            animation={{ name: 'gemSpin', run: true, loop: true }}
-            onClick={() => {
-              if (appProps.onCollectGem) {
-                appProps.onCollectGem();
-              }
+            rotation={[rotationX, rotationY, 0]}
+            animation={{
+              name: 'beaconHover',
+              run: !isHeld && !dioramaSpec,
+              loop: true,
             }}
           >
-            <ViroSphere radius={0.095} materials={['goldGem']} heightSegmentCount={24} widthSegmentCount={24} />
+            {renderContent()}
           </ViroNode>
-        )}
-      </ViroNode>
+
+          {isHiddenGem && !gemCollected && (
+            <ViroNode
+              position={[0.62, -0.05, 0.15]}
+              animation={{ name: 'gemSpin', run: true, loop: true }}
+              onClick={() => {
+                if (appProps.onCollectGem) {
+                  appProps.onCollectGem();
+                }
+              }}
+            >
+              <ViroSphere radius={0.095} materials={['goldGem']} heightSegmentCount={24} widthSegmentCount={24} />
+            </ViroNode>
+          )}
+        </ViroNode>
+      )}
     </ViroARScene>
   );
 }
